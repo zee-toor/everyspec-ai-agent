@@ -11,7 +11,7 @@ import shutil
 # 1. Page Configuration
 st.set_page_config(page_title="EverySpec Engineering Agent", page_icon="✈️", layout="centered")
 st.title("✈️ EverySpec Dynamic Engineering Agent")
-st.write("Enter a military standard (e.g., 'MIL-STD-810H', 'MIL-HDBK-516C') or a technical topic to automatically build your research assistant.")
+st.write("Enter a military standard (e.g., 'MIL-STD-1530', 'MIL-M-8856B') or a direct EverySpec page URL.")
 
 # 2. Configure LlamaIndex Engines securely via Environment Secrets
 if "GOOGLE_API_KEY" in os.environ:
@@ -27,6 +27,10 @@ DOWNLOAD_DIR = "./data"
 
 def search_everyspec(query):
     """Searches EverySpec for the given query and returns a list of relevant document page URLs."""
+    # If the user pasted a direct URL instead of a search term, return it immediately
+    if query.startswith("http://") or query.startswith("https://"):
+        return [query]
+
     search_url = f"https://everyspec.com/search.php?q={quote_plus(query)}"
     headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
     
@@ -36,21 +40,23 @@ def search_everyspec(query):
         if response.status_code != 200: return pages
         
         soup = BeautifulSoup(response.text, 'html.parser')
-        # EverySpec search results typically appear inside table cells with specific structural links
+        
         for link in soup.find_all('a', href=True):
             href = link['href']
-            # Filter for document overview pages, avoiding general categories or external tracks
-            if "/MIL-STD/" in href or "/MIL-HDBK/" in href or "/MS-Specs/" in href:
+            href_lower = href.lower()
+            
+            # Expanded structural filter to ensure mil-specs matching doesn't drop active files
+            if any(path in href_lower for path in ["/mil-std/", "/mil-hdbk/", "/ms-specs/", "/mil-specs/"]):
                 full_url = urljoin("https://everyspec.com", href)
                 if full_url not in pages:
                     pages.append(full_url)
     except Exception as e:
         st.error(f"Search pipeline error: {e}")
-    return pages[:3]  # Limit to top 3 most relevant matches to preserve memory/speed
+    return pages[:3]
 
 def download_pdf_from_page(page_url):
     """Scrapes an individual EverySpec page, extracts the PDF download link, and returns the downloaded file path."""
-    headers = {'User-Agent': 'Mozilla/5.0'}
+    headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
     try:
         response = requests.get(page_url, headers=headers)
         soup = BeautifulSoup(response.text, 'html.parser')
@@ -81,7 +87,6 @@ def download_pdf_from_page(page_url):
 @st.cache_resource(show_spinner="Searching EverySpec database, downloading handbooks, and optimizing vector indexes...")
 def build_agent_for_topic(search_query):
     """Orchestrates search, bulk downloads, and indexing for an arbitrary topic string."""
-    # Reset download directory on a brand new topic run to keep context completely pure
     if os.path.exists(DOWNLOAD_DIR):
         shutil.rmtree(DOWNLOAD_DIR)
     os.makedirs(DOWNLOAD_DIR, exist_ok=True)
@@ -99,7 +104,6 @@ def build_agent_for_topic(search_query):
     if not downloaded_files:
         return None, []
         
-    # Read and build database structure from downloaded artifacts
     reader = SimpleDirectoryReader(input_dir=DOWNLOAD_DIR, required_exts=[".pdf"])
     pdf_documents = reader.load_data()
     index = VectorStoreIndex.from_documents(pdf_documents)
@@ -108,29 +112,25 @@ def build_agent_for_topic(search_query):
     return chat_engine, downloaded_files
 
 # 3. User Input Section
-user_target = st.text_input("What standard or technical topic would you like to explore today?", placeholder="e.g., MIL-STD-1530, Store Certification, Flutter Testing")
+user_target = st.text_input("What standard, topic, or EverySpec URL would you like to explore?", placeholder="e.g., MIL-M-8856B, Flutter Testing, or paste a direct link")
 
 if user_target:
     chat_engine, files_found = build_agent_for_topic(user_target)
     
     if chat_engine:
-        # Display the explicitly requested status updates detailing downloaded materials
         st.success(f"Successfully configured research engine! Loaded {len(files_found)} source standard(s):")
         for f in files_found:
             st.markdown(f"📄 **`{f}`**")
             
         st.divider()
         
-        # Initialize rolling conversation history state
         if "messages" not in st.session_state:
             st.session_state.messages = []
 
-        # Display history on page reload
         for message in st.session_state.messages:
             with st.chat_message(message["role"]):
                 st.write(message["content"])
 
-        # Handle Interaction Iterations
         if user_query := st.chat_input("Ask a question about these loaded handbooks..."):
             with st.chat_message("user"):
                 st.write(user_query)
@@ -142,4 +142,4 @@ if user_target:
                     st.write(str(response))
             st.session_state.messages.append({"role": "assistant", "content": str(response)})
     else:
-        st.warning(f"Could not find any clear, open-access matching standards on EverySpec for '{user_target}'. Try refining your technical keyword.")
+        st.warning(f"Could not find any clear, open-access matching standards on EverySpec for '{user_target}'. Try refining your technical keyword or paste the direct page link.")
