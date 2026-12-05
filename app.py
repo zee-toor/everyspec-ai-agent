@@ -12,7 +12,7 @@ from llama_index.llms.google_genai import GoogleGenAI
 # 1. Page Configuration
 st.set_page_config(page_title="EverySpec Knowledge Agent", page_icon="✈️", layout="centered")
 st.title("✈️ EverySpec Cross-Standard Research Agent")
-st.write("Enter a military standard number (e.g., `8856`, `1530`, `1763`) or a topic keyword. The agent crawls EverySpec's index directly, downloads matching PDFs, and synthesizes across them.")
+st.write("Enter a standard number (e.g., `1763`, `MIL-M-8856`, `1530`) or topic. The agent crawls EverySpec's directory tree, downloads matching PDFs, and synthesizes across them.")
 
 # 2. Configure LlamaIndex Engines
 if "GOOGLE_API_KEY" in os.environ:
@@ -35,27 +35,27 @@ def get_session():
     return session
 
 def crawl_everyspec_directly(query):
-    """Finds matching EverySpec specification pages by crawling EverySpec's static directory tree directly."""
+    """Crawls EverySpec's 3-level directory tree with numeric-range awareness."""
     if "everyspec.com" in query.lower() and "http" in query.lower():
         return [u.strip() for u in query.split(",") if "everyspec.com" in u.lower()]
 
     session = get_session()
     q_clean = query.strip().lower()
-    # Extract tokens (e.g., 'mil-m-8856' -> ['mil', 'm', '8856'])
     tokens = [t for t in re.split(r"[\s\-_]+", q_clean) if len(t) >= 2]
-    num_tokens = [t for t in tokens if any(c.isdigit() for c in t)]
+    num_tokens = [t for t in tokens if t.isdigit()]
+    target_num = int(num_tokens[0]) if num_tokens else None
 
     root_categories = [
-        "https://everyspec.com/MIL-SPECS/",
-        "https://everyspec.com/MIL-STD/",
         "https://everyspec.com/MIL-HDBK/",
+        "https://everyspec.com/MIL-STD/",
+        "https://everyspec.com/MIL-SPECS/",
         "https://everyspec.com/MS-Specs/",
     ]
 
     candidate_subpages = []
     matched_doc_pages = []
 
-    # Step A: Check root category indexes and select relevant letter/number ranges
+    # Step A: Collect Level-2 category range directories
     for cat_url in root_categories:
         try:
             resp = session.get(cat_url, timeout=12)
@@ -63,41 +63,38 @@ def crawl_everyspec_directly(query):
                 continue
             soup = BeautifulSoup(resp.text, "html.parser")
             for a in soup.find_all("a", href=True):
-                href = a["href"]
-                text = (a.get_text() + " " + href).lower()
-                full_url = urljoin(cat_url, href)
-
-                if not full_url.startswith("https://everyspec.com/"):
+                full_url = urljoin(cat_url, a["href"])
+                if not full_url.startswith(cat_url) or full_url == cat_url:
                     continue
-
-                # Direct document match on root page
-                if any(t in text for t in (num_tokens or tokens)) and full_url.count("/") >= 5:
-                    if full_url not in matched_doc_pages:
-                        matched_doc_pages.append(full_url)
-                # Subdirectory range page (e.g., MIL-SPECS-MIL-M/ or MIL-STD-1500-1799/)
-                elif full_url.startswith(cat_url) and full_url != cat_url:
-                    if full_url not in candidate_subpages:
-                        candidate_subpages.append(full_url)
+                if full_url not in candidate_subpages:
+                    candidate_subpages.append(full_url)
         except Exception:
             continue
 
-    # Prioritize subdirectories whose URL matches letter or number prefix of query
+    # Step B: Score Level-2 folders (including numeric ranges like 1500-1799)
     def subpage_priority(url):
         u_low = url.lower()
         score = 0
         for t in tokens:
             if t in u_low:
-                score += 10
-        # Match first letter after MIL- (e.g., 'm' in mil-m-8856 -> MIL-SPECS-MIL-M)
-        m = re.search(r"mil-([a-z])-", q_clean)
-        if m and f"mil-{m.group(1)}" in u_low:
-            score += 8
+                score += 15
+
+        # Match letter prefix (e.g., 'm' in mil-m-8856 -> MIL-SPECS-MIL-M)
+        m_letter = re.search(r"mil-([a-z])-", q_clean)
+        if m_letter and f"mil-{m_letter.group(1)}" in u_low:
+            score += 20
+
+        # Match numeric ranges (e.g., 1763 inside 1500-1799)
+        if target_num is not None:
+            for low_s, high_s in re.findall(r"(\d+)-(\d+)", u_low):
+                if int(low_s) <= target_num <= int(high_s):
+                    score += 30
         return score
 
     candidate_subpages.sort(key=subpage_priority, reverse=True)
 
-    # Step B: Crawl top matching subdirectories for document pages
-    for sub_url in candidate_subpages[:12]:
+    # Step C: Crawl top matching Level-2 directories to extract Level-3 document pages
+    for sub_url in candidate_subpages[:10]:
         if len(matched_doc_pages) >= 4:
             break
         try:
@@ -110,8 +107,8 @@ def crawl_everyspec_directly(query):
                 full_url = urljoin(sub_url, href)
                 if not full_url.startswith(sub_url) or full_url == sub_url:
                     continue
+
                 searchable = (a.get_text() + " " + href).lower()
-                # Match all tokens for topic queries, or numeric code for standard queries
                 if num_tokens:
                     is_match = all(nt in searchable for nt in num_tokens)
                 else:
@@ -199,8 +196,8 @@ def build_multi_document_agent(search_term):
 
 # 3. User Input
 user_input = st.text_input(
-    "Enter a standard number (e.g., MIL-M-8856, 1763) or topic:",
-    placeholder="e.g., MIL-M-8856"
+    "Enter a standard number (e.g., 1763, MIL-M-8856) or topic:",
+    placeholder="e.g., 1763"
 )
 
 if user_input:
