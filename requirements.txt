@@ -6,3 +6,4 @@ llama-index-readers-file
 beautifulsoup4
 requests
 nest_asyncio
+duckduckgo-search
